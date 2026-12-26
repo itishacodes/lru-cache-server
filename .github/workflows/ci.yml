@@ -8,3 +8,4 @@ jobs:
       - run: make all test
       - run: make asan
       - run: make tsan
+      - run: docker build -t lru-cache .

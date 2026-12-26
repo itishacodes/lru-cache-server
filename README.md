@@ -1,5 +1,7 @@
 # LRU Cache Server with Rate Limiter
 
+![CI](https://github.com/itishacodes/lru-cache-server/actions/workflows/ci.yml/badge.svg)
+
 An in-memory key-value cache served over TCP, written in C++17 for Linux, with no third-party libraries.
 
 ## Features
@@ -9,11 +11,14 @@ An in-memory key-value cache served over TCP, written in C++17 for Linux, with n
 - Token bucket rate limiting per client IP
 - Worker threads with non-blocking sockets and `epoll`
 - Bounded connections, request lines and reply buffers
+- Idle connection timeout
 - Clean shutdown on Ctrl+C or SIGTERM
 - Unit, integration and sanitizer tests, a load generator, Docker and CI
 
 ## Requirements
 Linux (or WSL on Windows), g++ 9 or newer, make, Python 3 for integration tests. Docker is optional.
+
+**On macOS:** the server uses Linux `epoll`, so run it in GitHub Codespaces, a Linux virtual machine or Docker.
 
 On Ubuntu or WSL: `sudo apt update && sudo apt install build-essential python3 netcat-openbsd`
 
@@ -57,6 +62,7 @@ Keys cannot contain spaces. Values can, but leading spaces are dropped. Lines ar
 | `--rate` | 1000 | requests per second per IP, 0 disables |
 | `--burst` | 2000 | bucket size |
 | `--max-clients` | 1000 | connection limit (also check `ulimit -n`) |
+| `--idle-timeout` | 300 | seconds before a silent client is disconnected, 0 disables |
 
 ## Docker
     docker build -t lru-cache .
@@ -66,11 +72,7 @@ Keys cannot contain spaces. Values can, but leading spaces are dropped. Lines ar
     ./server --rate 0               # terminal 1
     ./bench_tool 6380 16 10000      # terminal 2: port, clients, requests each
 
-Compare `--workers` and `--shards` values, and record your CPU and core count with the results. The load generator shares the machine, so it affects the numbers.
-
-| Workers | Shards | Requests/s | p50 | p99 |
-|---|---|---|---|---|
-| fill in | | | | |
+Compare `--workers` and `--shards` values, and record the CPU and core count with any results. The load generator shares the machine, so it affects the numbers.
 
 ## Architecture
     client -> TCP -> worker (epoll loop) -> rate limiter -> protocol -> sharded LRU cache

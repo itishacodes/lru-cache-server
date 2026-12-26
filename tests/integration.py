@@ -49,5 +49,13 @@ try:
 finally:
     stop(server)
 
+server = start("--idle-timeout", "1")
+try:
+    a = connect()
+    assert ask(a, "PING") == "PONG"
+    assert a[1].readline() == ""  # server closes the idle connection
+finally:
+    stop(server)
+
 assert subprocess.run([binary, "--port", "abc"], capture_output=True).returncode == 2
 print("integration tests passed")

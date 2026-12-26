@@ -13,6 +13,7 @@
 #include <map>
 #include <thread>
 #include <unordered_map>
+#include <vector>
 
 #include "protocol.hpp"
 #include "rate_limiter.hpp"
@@ -25,21 +26,22 @@ static void onSignal(int) { stopping = true; }
 
 struct Config {
     std::string bind = "127.0.0.1";
-    long port = 6380, capacity = 10000, shards = 16, workers = 4, rate = 1000, burst = 2000, maxClients = 1000;
+    long port = 6380, capacity = 10000, shards = 16, workers = 4, rate = 1000, burst = 2000, maxClients = 1000, idleTimeout = 300;
 };
-struct Connection { std::string ip, in, out; bool closing = false; };
+struct Connection { std::string ip, in, out; bool closing = false; Clock::time_point active = Clock::now(); };
 
 static const char* kUsage =
     "usage: server [--bind IP] [--port N] [--capacity N] [--shards N] [--workers N]\n"
-    "              [--rate N] [--burst N] [--max-clients N]\n"
-    "--rate 0 disables rate limiting.\n";
+    "              [--rate N] [--burst N] [--max-clients N] [--idle-timeout SECONDS]\n"
+    "--rate 0 disables rate limiting. --idle-timeout 0 disables the timeout.\n";
 
 static bool parse(int argc, char** argv, Config& c) {
     std::map<std::string, std::pair<long*, std::pair<long, long>>> numbers = {
         {"--port", {&c.port, {1, 65535}}},          {"--capacity", {&c.capacity, {1, 10000000}}},
         {"--shards", {&c.shards, {1, 1024}}},       {"--workers", {&c.workers, {1, 64}}},
         {"--rate", {&c.rate, {0, 1000000000}}},     {"--burst", {&c.burst, {1, 1000000000}}},
-        {"--max-clients", {&c.maxClients, {1, 100000}}}};
+        {"--max-clients", {&c.maxClients, {1, 100000}}},
+        {"--idle-timeout", {&c.idleTimeout, {0, 86400}}}};
     for (int i = 1; i < argc; i += 2) {
         std::string flag = argv[i];
         if (i + 1 >= argc) return false;
@@ -70,7 +72,7 @@ static void worker(int id, int listener, const Config& cfg, ShardedCache& cache,
     auto flush = [&](int fd, Connection& c) {
         while (!c.out.empty()) {
             ssize_t n = send(fd, c.out.data(), c.out.size(), MSG_NOSIGNAL);
-            if (n > 0) { c.out.erase(0, n); continue; }
+            if (n > 0) { c.out.erase(0, n); c.active = Clock::now(); continue; }
             if (errno == EINTR) continue;
             if (errno == EAGAIN || errno == EWOULDBLOCK) break;
             return drop(fd);
@@ -124,6 +126,7 @@ static void worker(int id, int listener, const Config& cfg, ShardedCache& cache,
                 continue;
             }
             if (n == 0) { c.closing = true; flush(fd, c); continue; }
+            c.active = Clock::now();
             c.in.append(chunk, n);  // TCP is a stream: a read may hold part of a line or many
             size_t end, start = 0;
             while (!c.closing && (end = c.in.find('\n', start)) != std::string::npos) {
@@ -139,6 +142,13 @@ static void worker(int id, int listener, const Config& cfg, ShardedCache& cache,
             c.in.erase(0, start);
             if (!c.closing && c.in.size() > kMaxLine) { c.out += "ERR line too long\n"; c.closing = true; }
             flush(fd, c);
+        }
+        if (cfg.idleTimeout > 0) {  // free slots held by silent or stuck clients
+            auto cutoff = Clock::now() - std::chrono::seconds(cfg.idleTimeout);
+            std::vector<int> idle;
+            for (auto& entry : conns)
+                if (entry.second.active < cutoff) idle.push_back(entry.first);
+            for (int fd : idle) drop(fd);
         }
         if (id == 0 && Clock::now() - lastPurge > std::chrono::seconds(5)) {
             cache.purgeExpired();
